@@ -123,6 +123,7 @@ const PRESET_ORDER = [
   'OpenAI',
   'OpenRouter',
   'Together AI',
+  'xAI',
   'Custom',
 ] as const
 

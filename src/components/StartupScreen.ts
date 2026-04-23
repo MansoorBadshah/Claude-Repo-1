@@ -135,6 +135,8 @@ function detectProvider(): { name: string; model: string; baseUrl: string; isLoc
       name = 'Groq'
     else if (/mistral/i.test(baseUrl) || /mistral/i.test(rawModel))
       name = 'Mistral'
+    else if (/x\.ai/i.test(baseUrl) || /grok/i.test(rawModel))
+      name = 'xAI'
     else if (/azure/i.test(baseUrl))
       name = 'Azure OpenAI'
     else if (/llama/i.test(rawModel))

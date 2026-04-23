@@ -33,6 +33,7 @@ export type ProviderPreset =
   | 'custom'
   | 'nvidia-nim'
   | 'minimax'
+  | 'xai'
   | 'atomic-chat'
 
 export type ProviderProfileInput = {
@@ -275,6 +276,15 @@ export function getProviderPresetDefaults(
         baseUrl: 'https://integrate.api.nvidia.com/v1',
         model: 'nvidia/llama-3.1-nemotron-70b-instruct',
         apiKey: process.env.NVIDIA_API_KEY ?? '',
+        requiresApiKey: true,
+      }
+    case 'xai':
+      return {
+        provider: 'openai',
+        name: 'xAI',
+        baseUrl: 'https://api.x.ai/v1',
+        model: 'grok-4',
+        apiKey: process.env.XAI_API_KEY ?? '',
         requiresApiKey: true,
       }
     case 'minimax':
@@ -532,6 +542,7 @@ export function clearProviderProfileEnvFromProcessEnv(
   delete processEnv.MINIMAX_API_KEY
   delete processEnv.NVIDIA_API_KEY
   delete processEnv.NVIDIA_NIM
+  delete processEnv.XAI_API_KEY
 }
 
 export function applyProviderProfileToProcessEnv(profile: ProviderProfile): void {
@@ -603,6 +614,9 @@ export function applyProviderProfileToProcessEnv(profile: ProviderProfile): void
     }
     if (baseUrl.includes('nvidia') || baseUrl.includes('integrate.api.nvidia')) {
       process.env.NVIDIA_API_KEY = profile.apiKey
+    }
+    if (baseUrl.includes('x.ai')) {
+      process.env.XAI_API_KEY = profile.apiKey
     }
   } else {
     delete process.env.OPENAI_API_KEY
