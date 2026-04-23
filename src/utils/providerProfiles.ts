@@ -11,6 +11,7 @@ import {
   saveProfileFile,
   buildGeminiProfileEnv,
   buildMistralProfileEnv,
+  buildOllamaCloudProfileEnv,
   buildOpenAIProfileEnv,
   type ProviderProfile as ProviderProfileStartup,
 } from './providerProfile.js'
@@ -18,6 +19,7 @@ import {
 export type ProviderPreset =
   | 'anthropic'
   | 'ollama'
+  | 'ollama-cloud'
   | 'openai'
   | 'moonshotai'
   | 'deepseek'
@@ -295,6 +297,15 @@ export function getProviderPresetDefaults(
         apiKey: '',
         requiresApiKey: false,
       }
+    case 'ollama-cloud':
+      return {
+        provider: 'openai',
+        name: 'Ollama Cloud',
+        baseUrl: process.env.OPENAI_BASE_URL ?? 'https://ollama.com/v1',
+        model: process.env.OPENAI_MODEL ?? 'gpt-oss:120b',
+        apiKey: process.env.OLLAMA_API_KEY ?? '',
+        requiresApiKey: true,
+      }
     case 'ollama':
     default:
       return {
@@ -532,6 +543,7 @@ export function clearProviderProfileEnvFromProcessEnv(
   delete processEnv.MINIMAX_API_KEY
   delete processEnv.NVIDIA_API_KEY
   delete processEnv.NVIDIA_NIM
+  delete processEnv.OLLAMA_API_KEY
 }
 
 export function applyProviderProfileToProcessEnv(profile: ProviderProfile): void {
@@ -603,6 +615,9 @@ export function applyProviderProfileToProcessEnv(profile: ProviderProfile): void
     }
     if (baseUrl.includes('nvidia') || baseUrl.includes('integrate.api.nvidia')) {
       process.env.NVIDIA_API_KEY = profile.apiKey
+    }
+    if (baseUrl.includes('ollama.com')) {
+      process.env.OLLAMA_API_KEY = profile.apiKey
     }
   } else {
     delete process.env.OPENAI_API_KEY
@@ -868,6 +883,8 @@ export function setActiveProviderProfile(
     return activeProfile.provider
   })()
 
+  const isOllamaCloud = activeProfile.baseUrl.toLowerCase().includes('ollama.com')
+
   const profileEnv = (() => {
     switch (activeProfile.provider) {
       case 'gemini':
@@ -890,6 +907,18 @@ export function setActiveProviderProfile(
           }) ?? null
         )
       default:
+        // Ollama Cloud uses its own profile env builder; all other openai-compatible
+        // providers (including local Ollama) use the generic OpenAI builder.
+        if (isOllamaCloud) {
+          return (
+            buildOllamaCloudProfileEnv({
+              model: activeProfile.model,
+              baseUrl: activeProfile.baseUrl,
+              apiKey: activeProfile.apiKey,
+              processEnv: process.env,
+            }) ?? null
+          )
+        }
         // anthropic and all openai-compatible providers
         return (
           buildOpenAIProfileEnv({

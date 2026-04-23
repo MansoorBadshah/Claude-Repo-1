@@ -69,6 +69,7 @@ const PROFILE_ENV_KEYS = [
   'MISTRAL_BASE_URL',
   'MISTRAL_API_KEY',
   'MISTRAL_MODEL',
+  'OLLAMA_API_KEY',
 ] as const
 
 const SECRET_ENV_KEYS = [
@@ -79,9 +80,10 @@ const SECRET_ENV_KEYS = [
   'NVIDIA_API_KEY',
   'MINIMAX_API_KEY',
   'MISTRAL_API_KEY',
+  'OLLAMA_API_KEY',
 ] as const
 
-export type ProviderProfile = 'openai' | 'ollama' | 'codex' | 'gemini' | 'atomic-chat' | 'nvidia-nim' | 'minimax' | 'mistral'
+export type ProviderProfile = 'openai' | 'ollama' | 'ollama-cloud' | 'codex' | 'gemini' | 'atomic-chat' | 'nvidia-nim' | 'minimax' | 'mistral'
 
 export type ProfileEnv = {
   OPENAI_BASE_URL?: string
@@ -104,6 +106,7 @@ export type ProfileEnv = {
   MISTRAL_BASE_URL?: string
   MISTRAL_API_KEY?: string
   MISTRAL_MODEL?: string
+  OLLAMA_API_KEY?: string
 }
 
 export type ProfileFile = {
@@ -120,7 +123,8 @@ type SecretValueSource = Partial<
     | 'GOOGLE_API_KEY'
     | 'NVIDIA_API_KEY'
     | 'MINIMAX_API_KEY'
-    | 'MISTRAL_API_KEY',
+    | 'MISTRAL_API_KEY'
+    | 'OLLAMA_API_KEY',
     string | undefined
   >
 >
@@ -142,6 +146,7 @@ export function isProviderProfile(value: unknown): value is ProviderProfile {
   return (
     value === 'openai' ||
     value === 'ollama' ||
+    value === 'ollama-cloud' ||
     value === 'codex' ||
     value === 'gemini' ||
     value === 'atomic-chat' ||
@@ -150,6 +155,9 @@ export function isProviderProfile(value: unknown): value is ProviderProfile {
     value === 'mistral'
   )
 }
+
+export const DEFAULT_OLLAMA_CLOUD_BASE_URL = 'https://ollama.com/v1'
+export const DEFAULT_OLLAMA_CLOUD_MODEL = 'gpt-oss:120b'
 
 export function buildOllamaProfileEnv(
   model: string,
@@ -161,6 +169,36 @@ export function buildOllamaProfileEnv(
   return {
     OPENAI_BASE_URL: options.getOllamaChatBaseUrl(options.baseUrl ?? undefined),
     OPENAI_MODEL: model,
+  }
+}
+
+export function buildOllamaCloudProfileEnv(options: {
+  model?: string | null
+  baseUrl?: string | null
+  apiKey?: string | null
+  processEnv?: NodeJS.ProcessEnv
+}): ProfileEnv | null {
+  const processEnv = options.processEnv ?? process.env
+  const key = sanitizeApiKey(options.apiKey ?? processEnv.OLLAMA_API_KEY)
+  if (!key) {
+    return null
+  }
+
+  const defaultBaseUrl = DEFAULT_OLLAMA_CLOUD_BASE_URL
+  const defaultModel = DEFAULT_OLLAMA_CLOUD_MODEL
+  const secretSource: SecretValueSource = { OLLAMA_API_KEY: key }
+
+  return {
+    OPENAI_BASE_URL:
+      sanitizeProviderConfigValue(options.baseUrl, secretSource) ||
+      sanitizeProviderConfigValue(processEnv.OPENAI_BASE_URL, secretSource) ||
+      defaultBaseUrl,
+    OPENAI_MODEL:
+      sanitizeProviderConfigValue(options.model, secretSource) ||
+      sanitizeProviderConfigValue(processEnv.OPENAI_MODEL, secretSource) ||
+      defaultModel,
+    OPENAI_API_KEY: key,
+    OLLAMA_API_KEY: key,
   }
 }
 
@@ -578,7 +616,9 @@ export async function buildLaunchEnv(options: {
 
   if (hasExplicitProviderSelection(processEnv)) {
     for (let provider of PROVIDERS) {
-      if (provider === "anthropic") {
+      // anthropic has no CLAUDE_CODE_USE_ env var; ollama-cloud uses
+      // CLAUDE_CODE_USE_OPENAI (its hyphenated name is invalid in shells).
+      if (provider === "anthropic" || provider === "ollama-cloud") {
         continue;
       }
 
@@ -738,6 +778,35 @@ export async function buildLaunchEnv(options: {
       (await resolveOllamaModel(options.goal))
 
     delete env.OPENAI_API_KEY
+    delete env.CODEX_API_KEY
+    delete env.CHATGPT_ACCOUNT_ID
+    delete env.CODEX_ACCOUNT_ID
+
+    return env
+  }
+
+  if (options.profile === 'ollama-cloud') {
+    const shellOllamaApiKey = sanitizeApiKey(processEnv.OLLAMA_API_KEY)
+    const persistedOllamaApiKey = sanitizeApiKey(persistedEnv.OLLAMA_API_KEY)
+    const ollamaKey = shellOllamaApiKey || persistedOllamaApiKey
+
+    if (!ollamaKey) {
+      // OLLAMA_API_KEY is required for cloud — cannot proceed without it.
+      // Return the original processEnv unchanged so callers detect the no-op.
+      return processEnv
+    }
+
+    env.OPENAI_BASE_URL =
+      persistedOpenAIBaseUrl ||
+      sanitizeProviderConfigValue(processEnv.OPENAI_BASE_URL, { OLLAMA_API_KEY: ollamaKey }) ||
+      DEFAULT_OLLAMA_CLOUD_BASE_URL
+    env.OPENAI_MODEL =
+      persistedOpenAIModel ||
+      sanitizeProviderConfigValue(processEnv.OPENAI_MODEL, { OLLAMA_API_KEY: ollamaKey }) ||
+      DEFAULT_OLLAMA_CLOUD_MODEL
+    env.OPENAI_API_KEY = ollamaKey
+    env.OLLAMA_API_KEY = ollamaKey
+
     delete env.CODEX_API_KEY
     delete env.CHATGPT_ACCOUNT_ID
     delete env.CODEX_ACCOUNT_ID
