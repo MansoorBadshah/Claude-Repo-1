@@ -7,8 +7,8 @@ import { roughTokenCountEstimation, roughTokenCountEstimationForMessages } from 
 import type { Message } from '../types/message.js'
 
 export interface IncrementalCounterConfig {
-  /** Maximum cache size */
-  maxCacheSize?: number
+  /** Maximum token budget for cache */
+  maxTokenBudget?: number
   /** Enable auto-invalidation on size change */
   autoInvalidate?: boolean
   /** Custom estimation multiplier */
@@ -24,17 +24,77 @@ export interface CounterStats {
 }
 
 /**
- * Get a quick hash of message content for cache validation.
+ * Get a hash of full conversation history for cache validation.
+ * FIX: Hashes ALL messages, not just the last one.
  */
 function getMessageHash(messages: readonly Message[]): string {
   if (messages.length === 0) return 'empty'
-  const lastMsg = messages[messages.length - 1]
-  const content = typeof lastMsg.message?.content === 'string'
-    ? lastMsg.message.content
-    : Array.isArray(lastMsg.message?.content)
-      ? JSON.stringify(lastMsg.message.content.slice(0, 5))
-      : ''
-  return createHash('sha256').update(content).digest('hex').slice(0, 12)
+  
+  // Hash the full conversation, not just last message
+  const fullContent = messages.map(m => {
+    const c = typeof m.message?.content === 'string' 
+      ? m.message.content 
+      : Array.isArray(m.message?.content)
+        ? JSON.stringify(m.message.content)
+        : ''
+    return c.slice(0, 200) // First 200 chars per message for performance
+  }).join('|')
+  
+  return createHash('sha256').update(fullContent).digest('hex').slice(0, 16)
+}
+
+/**
+ * Estimate tokens for a content block with proper type handling.
+ * FIX: No fake 100 fallback - proper estimates per block type.
+ */
+function estimateBlockTokens(block: unknown): number {
+  if (!block || typeof block !== 'object') return 0
+  
+  const b = block as Record<string, unknown>
+  
+  if ('text' in b && typeof b.text === 'string') {
+    return roughTokenCountEstimation(b.text)
+  }
+  
+  if ('thinking' in b && typeof b.thinking === 'string') {
+    // Thinking blocks are typically ~4 chars per token
+    return Math.ceil(b.thinking.length / 4)
+  }
+  
+  if ('tool_use' in b) {
+    // Tool use blocks are typically ~200-500 tokens depending on input
+    const toolUse = b.tool_use as Record<string, unknown>
+    const inputSize = JSON.stringify(toolUse.input || {}).length
+    return Math.ceil(inputSize / 4) + 100 // Base + input estimate
+  }
+  
+  if ('tool_result' in b) {
+    // Tool result blocks - base + content estimate
+    const result = b.tool_result as Record<string, unknown>
+    if ('content' in result && Array.isArray(result.content)) {
+      return result.content.reduce((sum: number, c: unknown) => {
+        const block2 = c as Record<string, unknown>
+        if ('text' in block2 && typeof block2.text === 'string') {
+          return sum + roughTokenCountEstimation(block2.text)
+        }
+        return sum
+      }, 50) // Base for tool_result wrapper
+    }
+    return 200 // Default tool result
+  }
+  
+  if ('image' in b) {
+    // Image blocks - base tokens per image (varies by model, using Claude default ~1000)
+    return 1000
+  }
+  
+  if ('document' in b) {
+    return 500
+  }
+  
+  // Unknown block type - estimate based on JSON string length
+  const jsonStr = JSON.stringify(block)
+  return Math.ceil(jsonStr.length / 4)
 }
 
 /**
@@ -53,7 +113,7 @@ export class IncrementalTokenCounter {
 
   constructor(config: IncrementalCounterConfig = {}) {
     this.config = {
-      maxCacheSize: config.maxCacheSize ?? 1000,
+      maxTokenBudget: config.maxTokenBudget ?? 100000, // FIX: token budget not entry count
       autoInvalidate: config.autoInvalidate ?? true,
       estimationMultiplier: config.estimationMultiplier ?? 1,
     }
@@ -129,20 +189,17 @@ export class IncrementalTokenCounter {
   }
 
   /**
-   * Get token count for a single message.
+   * Estimate token count for a single message.
+   * FIX: Uses proper block type estimates.
    */
   estimateMessage(message: Message): number {
     if (typeof message.message?.content === 'string') {
       return roughTokenCountEstimation(message.message.content)
     }
     if (Array.isArray(message.message?.content)) {
-      return message.message.content.reduce((sum, block) => {
-        if ('text' in block) return sum + roughTokenCountEstimation(block.text || '')
-        if ('thinking' in block) return sum + roughTokenCountEstimation(block.thinking || '')
-        return sum + 100 // Default for other block types
-      }, 0)
+      return message.message.content.reduce((sum: number, block: unknown) => sum + estimateBlockTokens(block), 0)
     }
-    return 100 // Default estimate
+    return 0
   }
 
   /**
@@ -162,16 +219,18 @@ export class IncrementalTokenCounter {
 
   /**
    * Check if approaching limit.
+   * FIX: Uses token budget, not entry count.
    */
   isApproachingLimit(messages: readonly Message[], threshold: number = 0.8): boolean {
     return this.lastMessageCount > 0 && 
-           (this.lastTokenCount / this.config.maxCacheSize) > threshold
+           (this.lastTokenCount / this.config.maxTokenBudget) > threshold
   }
 
   /** Reset all state */
   reset(): void {
     this.lastMessageCount = 0
     this.lastTokenCount = 0
+    this.lastHash = ''
     this.stats = { hits: 0, misses: 0, totalTokens: 0 }
   }
 
@@ -202,7 +261,7 @@ export class IncrementalTokenCounter {
     this.config = {
       ...this.config,
       ...config,
-      maxCacheSize: config.maxCacheSize ?? this.config.maxCacheSize,
+      maxTokenBudget: config.maxTokenBudget ?? this.config.maxTokenBudget,
       autoInvalidate: config.autoInvalidate ?? this.config.autoInvalidate,
       estimationMultiplier: config.estimationMultiplier ?? this.config.estimationMultiplier,
     }
@@ -218,7 +277,7 @@ export const CounterFactory = {
    */
   realtime(): IncrementalTokenCounter {
     return new IncrementalTokenCounter({
-      maxCacheSize: 500,
+      maxTokenBudget: 50000,
       autoInvalidate: true,
       estimationMultiplier: 1.1,
     })
@@ -229,7 +288,7 @@ export const CounterFactory = {
    */
   batch(): IncrementalTokenCounter {
     return new IncrementalTokenCounter({
-      maxCacheSize: 10000,
+      maxTokenBudget: 200000,
       autoInvalidate: false,
       estimationMultiplier: 1.0,
     })
@@ -240,7 +299,7 @@ export const CounterFactory = {
    */
   lightweight(): IncrementalTokenCounter {
     return new IncrementalTokenCounter({
-      maxCacheSize: 100,
+      maxTokenBudget: 10000,
       autoInvalidate: true,
       estimationMultiplier: 1.2,
     })
