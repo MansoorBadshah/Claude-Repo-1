@@ -51,6 +51,7 @@ import { fetchWithProxyRetry } from './fetchWithProxyRetry.js'
 import {
   getLocalProviderRetryBaseUrls,
   getGithubEndpointType,
+  isLikelyOllamaEndpoint,
   isLocalProviderUrl,
   resolveRuntimeCodexCredentials,
   resolveProviderRequest,
@@ -1514,13 +1515,18 @@ class OpenAIShimMessages {
       body.max_completion_tokens = maxCompletionTokensValue
     }
 
-    if (params.stream && !isLocalProviderUrl(request.baseUrl)) {
-      body.stream_options = { include_usage: true }
-    }
-
     const isGithub = isGithubModelsMode()
     const isMistral = isMistralMode()
     const isLocal = isLocalProviderUrl(request.baseUrl)
+    const isOllama = isLikelyOllamaEndpoint(request.baseUrl)
+
+    // Ollama streams usage data in the final chunk by default (no
+    // stream_options needed). Sending stream_options to Ollama can cause
+    // 400 errors on older builds that don't recognize the field.
+    // Only set stream_options for non-local, non-Ollama providers.
+    if (params.stream && !isLocal && !isOllama) {
+      body.stream_options = { include_usage: true }
+    }
 
     const githubEndpointType = getGithubEndpointType(request.baseUrl)
     const isGithubCopilot = isGithub && githubEndpointType === 'copilot'
@@ -1528,17 +1534,19 @@ class OpenAIShimMessages {
 
     const isMoonshot = isMoonshotBaseUrl(request.baseUrl)
 
-    if ((isGithub || isMistral || isLocal || isMoonshot) && body.max_completion_tokens !== undefined) {
+    // Ollama (local and cloud) uses max_tokens, not max_completion_tokens.
+    // GitHub Copilot/Models, Mistral, local providers, and Moonshot also
+    // use max_tokens — only OpenAI/Codex use max_completion_tokens.
+    if ((isGithub || isMistral || isLocal || isMoonshot || isOllama) && body.max_completion_tokens !== undefined) {
       body.max_tokens = body.max_completion_tokens
       delete body.max_completion_tokens
     }
 
-    // mistral and gemini don't recognize body.store — Gemini returns 400
-    // "Invalid JSON payload received. Unknown name 'store': Cannot find field."
-    // Moonshot (api.moonshot.ai/.cn) has not published support for the
-    // parameter either; strip it preemptively to avoid the same class of
-    // error on strict-parse providers.
-    if (isMistral || isGeminiMode() || isMoonshot) {
+    // Ollama (local and cloud), Mistral, Gemini, and Moonshot don't recognize
+    // body.store — strict-parse providers return 400 on unknown fields.
+    // Ollama's API ignores unknown fields gracefully in most cases, but
+    // stripping it avoids potential issues and keeps payloads clean.
+    if (isMistral || isGeminiMode() || isMoonshot || isOllama) {
       delete body.store
     }
 
@@ -1774,7 +1782,8 @@ class OpenAIShimMessages {
     let response: Response | undefined
     const provider = request.baseUrl.includes('nvidia') ? 'nvidia-nim'
       : request.baseUrl.includes('minimax') ? 'minimax'
-      : request.baseUrl.includes('localhost:11434') || request.baseUrl.includes('localhost:11435') ? 'ollama'
+      : isLocal && isOllama ? 'ollama'
+      : isOllama ? 'ollama-cloud'
       : request.baseUrl.includes('anthropic') ? 'anthropic'
       : 'openai'
     const { correlationId, startTime } = logApiCallStart(provider, request.resolvedModel)

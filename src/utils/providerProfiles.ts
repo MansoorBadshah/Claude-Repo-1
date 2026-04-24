@@ -12,6 +12,7 @@ import {
   saveProfileFile,
   buildGeminiProfileEnv,
   buildMistralProfileEnv,
+  buildOllamaCloudProfileEnv,
   buildOpenAIProfileEnv,
   type ProfileEnv,
   type ProviderProfile as ProviderProfileStartup,
@@ -20,6 +21,7 @@ import {
 export type ProviderPreset =
   | 'anthropic'
   | 'ollama'
+  | 'ollama-cloud'
   | 'openai'
   | 'moonshotai'
   | 'deepseek'
@@ -35,7 +37,6 @@ export type ProviderPreset =
   | 'custom'
   | 'nvidia-nim'
   | 'minimax'
-  | 'bankr'
   | 'atomic-chat'
 
 export type ProviderProfileInput = {
@@ -298,13 +299,13 @@ export function getProviderPresetDefaults(
         apiKey: '',
         requiresApiKey: false,
       }
-    case 'bankr':
+    case 'ollama-cloud':
       return {
         provider: 'openai',
-        name: 'Bankr',
-        baseUrl: 'https://llm.bankr.bot/v1',
-        model: process.env.BANKR_MODEL ?? 'claude-opus-4.6',
-        apiKey: process.env.BNKR_API_KEY ?? '',
+        name: 'Ollama Cloud',
+        baseUrl: process.env.OPENAI_BASE_URL ?? 'https://ollama.com/v1',
+        model: process.env.OPENAI_MODEL ?? 'gpt-oss:120b',
+        apiKey: process.env.OLLAMA_API_KEY ?? '',
         requiresApiKey: true,
       }
     case 'ollama':
@@ -491,11 +492,7 @@ function isProcessEnvAlignedWithProfile(
     sameOptionalEnvValue(processEnv.OPENAI_BASE_URL, profile.baseUrl) &&
     sameOptionalEnvValue(processEnv.OPENAI_MODEL, getPrimaryModel(profile.model)) &&
     (!includeApiKey ||
-      sameOptionalEnvValue(processEnv.OPENAI_API_KEY, profile.apiKey)) &&
-    (profile.baseUrl?.toLowerCase().includes('bankr')
-      ? !includeApiKey ||
-        sameOptionalEnvValue(processEnv.BNKR_API_KEY, profile.apiKey)
-      : true)
+      sameOptionalEnvValue(processEnv.OPENAI_API_KEY, profile.apiKey))
   )
 }
 
@@ -548,9 +545,7 @@ export function clearProviderProfileEnvFromProcessEnv(
   delete processEnv.MINIMAX_API_KEY
   delete processEnv.NVIDIA_API_KEY
   delete processEnv.NVIDIA_NIM
-  delete processEnv.BANKR_BASE_URL
-  delete processEnv.BNKR_API_KEY
-  delete processEnv.BANKR_MODEL
+  delete processEnv.OLLAMA_API_KEY
 }
 
 export function applyProviderProfileToProcessEnv(profile: ProviderProfile): void {
@@ -623,8 +618,8 @@ export function applyProviderProfileToProcessEnv(profile: ProviderProfile): void
     if (baseUrl.includes('nvidia') || baseUrl.includes('integrate.api.nvidia')) {
       process.env.NVIDIA_API_KEY = profile.apiKey
     }
-    if (baseUrl.includes('bankr')) {
-      process.env.BNKR_API_KEY = profile.apiKey
+    if (baseUrl.includes('ollama.com')) {
+      process.env.OLLAMA_API_KEY = profile.apiKey
     }
   } else {
     delete process.env.OPENAI_API_KEY
@@ -880,9 +875,6 @@ function buildOpenAICompatibleStartupEnv(
   }
   if (activeProfile.apiKey) {
     env.OPENAI_API_KEY = activeProfile.apiKey
-    if (activeProfile.baseUrl?.toLowerCase().includes('bankr')) {
-      env.BNKR_API_KEY = activeProfile.apiKey
-    }
   } else {
     delete env.OPENAI_API_KEY
   }
@@ -925,6 +917,8 @@ export function setActiveProviderProfile(
     return activeProfile.provider
   })()
 
+  const isOllamaCloud = activeProfile.baseUrl.toLowerCase().includes('ollama.com')
+
   const profileEnv = (() => {
     switch (activeProfile.provider) {
       case 'gemini':
@@ -947,17 +941,20 @@ export function setActiveProviderProfile(
           }) ?? null
         )
       default:
-        return activeProfile.provider === 'anthropic'
-          ? (
-              buildOpenAIProfileEnv({
-                goal: 'balanced',
-                model: activeProfile.model,
-                baseUrl: activeProfile.baseUrl,
-                apiKey: activeProfile.apiKey,
-                processEnv: process.env,
-              }) ?? null
-            )
-          : buildOpenAICompatibleStartupEnv(activeProfile)
+        // Ollama Cloud uses its own profile env builder; all other openai-compatible
+        // providers (including local Ollama) use the generic OpenAI builder.
+        if (isOllamaCloud) {
+          return (
+            buildOllamaCloudProfileEnv({
+              model: activeProfile.model,
+              baseUrl: activeProfile.baseUrl,
+              apiKey: activeProfile.apiKey,
+              processEnv: process.env,
+            }) ?? null
+          )
+        }
+        // anthropic and all openai-compatible providers
+        return buildOpenAICompatibleStartupEnv(activeProfile)
     }
   })()
 

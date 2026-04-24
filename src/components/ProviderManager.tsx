@@ -454,7 +454,19 @@ export function ProviderManager({ mode, onDone }: Props): React.ReactNode {
     })
   }, [])
 
-  const currentStep = FORM_STEPS[formStepIndex] ?? FORM_STEPS[0]
+  // Ollama Cloud presets require an API key — override the optional flag
+  // on the apiKey form step so the user must provide one.
+  const activeFormSteps = React.useMemo(() => {
+    const isOllamaCloudPreset =
+      draft.name === 'Ollama Cloud' ||
+      draft.baseUrl.toLowerCase().includes('ollama.com')
+    if (!isOllamaCloudPreset) return FORM_STEPS
+    return FORM_STEPS.map(step =>
+      step.key === 'apiKey' ? { ...step, optional: false } : step,
+    )
+  }, [draft.name, draft.baseUrl])
+
+  const currentStep = activeFormSteps[formStepIndex] ?? activeFormSteps[0]
   const currentStepKey = currentStep.key
   const currentValue = draft[currentStepKey]
 
@@ -1203,9 +1215,9 @@ export function ProviderManager({ mode, onDone }: Props): React.ReactNode {
     setDraft(nextDraft)
     setErrorMessage(undefined)
 
-    if (formStepIndex < FORM_STEPS.length - 1) {
+    if (formStepIndex < activeFormSteps.length - 1) {
       const nextIndex = formStepIndex + 1
-      const nextKey = FORM_STEPS[nextIndex]?.key ?? 'name'
+      const nextKey = activeFormSteps[nextIndex]?.key ?? 'name'
       setFormStepIndex(nextIndex)
       setCursorOffset(nextDraft[nextKey].length)
       return
@@ -1219,7 +1231,7 @@ export function ProviderManager({ mode, onDone }: Props): React.ReactNode {
 
     if (formStepIndex > 0) {
       const nextIndex = formStepIndex - 1
-      const nextKey = FORM_STEPS[nextIndex]?.key ?? 'name'
+      const nextKey = activeFormSteps[nextIndex]?.key ?? 'name'
       setFormStepIndex(nextIndex)
       setCursorOffset(draft[nextKey].length)
       return
@@ -1331,6 +1343,11 @@ export function ProviderManager({ mode, onDone }: Props): React.ReactNode {
         description: 'Local or remote Ollama endpoint',
       },
       {
+        value: 'ollama-cloud',
+        label: 'Ollama Cloud',
+        description: 'Remote models via ollama.com (requires API key)',
+      },
+      {
         value: 'openai',
         label: 'OpenAI',
         description: 'OpenAI API with API key',
@@ -1409,7 +1426,7 @@ export function ProviderManager({ mode, onDone }: Props): React.ReactNode {
             : 'OpenAI-compatible API'}
         </Text>
         <Text dimColor>
-          Step {formStepIndex + 1} of {FORM_STEPS.length}: {currentStep.label}
+          Step {formStepIndex + 1} of {activeFormSteps.length}: {currentStep.label}
         </Text>
         <Box flexDirection="row" gap={1}>
           <Text>{figures.pointer}</Text>

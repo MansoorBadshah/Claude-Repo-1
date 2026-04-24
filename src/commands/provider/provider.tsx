@@ -29,6 +29,7 @@ import {
   buildCodexProfileEnv,
   buildGeminiProfileEnv,
   buildMistralProfileEnv,
+  buildOllamaCloudProfileEnv,
   buildOllamaProfileEnv,
   buildOpenAIProfileEnv,
   createProfileFile,
@@ -36,6 +37,8 @@ import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_MISTRAL_BASE_URL,
   DEFAULT_MISTRAL_MODEL,
+  DEFAULT_OLLAMA_CLOUD_BASE_URL,
+  DEFAULT_OLLAMA_CLOUD_MODEL,
   deleteProfileFile,
   loadProfileFile,
   maskSecretForDisplay,
@@ -111,6 +114,11 @@ type Step =
   | { name: 'auto-goal' }
   | { name: 'auto-detect'; goal: RecommendationGoal }
   | { name: 'ollama-detect' }
+  | { name: 'ollama-cloud-key' }
+  | {
+      name: 'ollama-cloud-model'
+      apiKey: string
+    }
   | { name: 'openai-key'; defaultModel: string }
   | { name: 'openai-base'; apiKey: string; defaultModel: string }
   | {
@@ -392,6 +400,24 @@ function buildSavedProfileSummary(
           env,
         ),
       }
+    case 'ollama-cloud':
+      return {
+        providerLabel: 'Ollama Cloud',
+        modelLabel: getSafeDisplayValue(
+          env.OPENAI_MODEL ?? DEFAULT_OLLAMA_CLOUD_MODEL,
+          process.env,
+          env,
+        ),
+        endpointLabel: getSafeDisplayValue(
+          env.OPENAI_BASE_URL ?? DEFAULT_OLLAMA_CLOUD_BASE_URL,
+          process.env,
+          env,
+        ),
+        credentialLabel:
+          maskSecretForDisplay(env.OLLAMA_API_KEY) !== undefined
+            ? 'configured'
+            : undefined,
+      }
     case 'openai':
     default: {
       const baseUrl = env.OPENAI_BASE_URL ?? DEFAULT_OPENAI_BASE_URL
@@ -614,6 +640,11 @@ function ProviderChooser({
       label: 'Ollama',
       value: 'ollama',
       description: 'Use a local Ollama model with no API key',
+    },
+    {
+      label: 'Ollama Cloud',
+      value: 'ollama-cloud',
+      description: 'Remote models via ollama.com (requires API key)',
     },
     {
       label: 'OpenAI-compatible',
@@ -1009,6 +1040,77 @@ function OllamaModelStep({
   )
 }
 
+function OllamaCloudKeyStep({
+  onKeyResolved,
+  onBack,
+  onCancel,
+}: {
+  onKeyResolved: (apiKey: string) => void
+  onBack: () => void
+  onCancel: () => void
+}): React.ReactNode {
+  return (
+    <TextEntryDialog
+      title="Ollama Cloud setup"
+      subtitle="Step 1 of 2"
+      description={
+        process.env.OLLAMA_API_KEY
+          ? 'Enter an Ollama Cloud API key, or leave blank to reuse the current OLLAMA_API_KEY from this session.'
+          : 'Enter your Ollama Cloud API key. Create one at https://ollama.com/settings/keys'
+      }
+      initialValue=""
+      placeholder="..."
+      mask="*"
+      allowEmpty={Boolean(process.env.OLLAMA_API_KEY)}
+      validate={value => {
+        const candidate = value.trim() || process.env.OLLAMA_API_KEY || ''
+        return sanitizeApiKey(candidate)
+          ? null
+          : 'Enter a real API key. Get one at https://ollama.com/settings/keys'
+      }}
+      onSubmit={value => {
+        const apiKey = value.trim() || process.env.OLLAMA_API_KEY || ''
+        onKeyResolved(apiKey)
+      }}
+      onCancel={onBack}
+    />
+  )
+}
+
+function OllamaCloudModelStep({
+  apiKey,
+  onSave,
+  onBack,
+  onCancel,
+}: {
+  apiKey: string
+  onSave: (profile: ProviderProfile, env: ProfileEnv) => void
+  onBack: () => void
+  onCancel: () => void
+}): React.ReactNode {
+  return (
+    <TextEntryDialog
+      title="Ollama Cloud setup"
+      subtitle="Step 2 of 2"
+      description={`Enter a model name. Leave blank for ${DEFAULT_OLLAMA_CLOUD_MODEL}. Cloud models are listed at https://ollama.com/search?c=cloud`}
+      initialValue={DEFAULT_OLLAMA_CLOUD_MODEL}
+      placeholder={DEFAULT_OLLAMA_CLOUD_MODEL}
+      allowEmpty
+      onSubmit={value => {
+        const env = buildOllamaCloudProfileEnv({
+          model: value.trim() || DEFAULT_OLLAMA_CLOUD_MODEL,
+          apiKey,
+          processEnv: process.env,
+        })
+        if (env) {
+          onSave('ollama-cloud', env)
+        }
+      }}
+      onCancel={onBack}
+    />
+  )
+}
+
 function CodexOAuthStep({
   onSave,
   onBack,
@@ -1221,6 +1323,8 @@ export function ProviderWizard({
               setStep({ name: 'auto-goal' })
             } else if (value === 'ollama') {
               setStep({ name: 'ollama-detect' })
+            } else if (value === 'ollama-cloud') {
+              setStep({ name: 'ollama-cloud-key' })
             } else if (value === 'openai') {
               setStep({
                 name: 'openai-key',
@@ -1274,6 +1378,25 @@ export function ProviderWizard({
         <OllamaModelStep
           onSave={(profile, env) => finishProfileSave(onDone, profile, env)}
           onBack={() => setStep({ name: 'choose' })}
+          onCancel={() => onDone()}
+        />
+      )
+
+    case 'ollama-cloud-key':
+      return (
+        <OllamaCloudKeyStep
+          onKeyResolved={apiKey => setStep({ name: 'ollama-cloud-model', apiKey })}
+          onBack={() => setStep({ name: 'choose' })}
+          onCancel={() => onDone()}
+        />
+      )
+
+    case 'ollama-cloud-model':
+      return (
+        <OllamaCloudModelStep
+          apiKey={step.apiKey}
+          onSave={(profile, env) => finishProfileSave(onDone, profile, env)}
+          onBack={() => setStep({ name: 'ollama-cloud-key' })}
           onCancel={() => onDone()}
         />
       )
