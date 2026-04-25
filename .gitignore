@@ -9,6 +9,7 @@ reports/
 GEMINI.md
 CLAUDE.md
 package-lock.json
+!landing/package-lock.json
 /.claude
 coverage/
 agent.log
