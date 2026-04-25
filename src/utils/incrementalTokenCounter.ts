@@ -30,17 +30,20 @@ export interface CounterStats {
 function getMessageHash(messages: readonly Message[]): string {
   if (messages.length === 0) return 'empty'
   
-  // Hash the full conversation, not just last message
-  const fullContent = messages.map(m => {
-    const c = typeof m.message?.content === 'string' 
-      ? m.message.content 
-      : Array.isArray(m.message?.content)
-        ? JSON.stringify(m.message.content)
-        : ''
-    return c.slice(0, 200) // First 200 chars per message for performance
+  // Use last 3 messages with 500 chars each to prevent stale cache
+  const recentMessages = messages.slice(-3)
+  const combinedContent = recentMessages.map(msg => {
+    const content = msg.message?.content
+    if (typeof content === 'string') return content.slice(0, 500)
+    if (Array.isArray(content)) {
+      return content.slice(0, 3).map(c => 
+        typeof c === 'string' ? c : JSON.stringify(c)?.slice(0, 100)
+      ).join('')
+    }
+    return ''
   }).join('|')
   
-  return createHash('sha256').update(fullContent).digest('hex').slice(0, 16)
+  return createHash('sha256').update(combinedContent).digest('hex').slice(0, 12)
 }
 
 /**

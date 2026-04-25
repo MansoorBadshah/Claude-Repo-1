@@ -5,17 +5,16 @@ import { SYNTHETIC_MESSAGES, SYNTHETIC_MODEL } from './messages.js'
 import { jsonStringify } from './slowOperations.js'
 import { IncrementalTokenCounter } from './incrementalTokenCounter.js'
 
-/**
- * Global incremental token counter for caching token counts.
- * Wired for production use - no longer dead code.
- */
-const _tokenCounter = new IncrementalTokenCounter({
-  maxTokenBudget: 100000,
-  autoInvalidate: true,
-  estimationMultiplier: 1.0,
-})
+let _tokenCounter: IncrementalTokenCounter | undefined
 
 export function getIncrementalTokenCounter(): IncrementalTokenCounter {
+  if (!_tokenCounter) {
+    _tokenCounter = new IncrementalTokenCounter({
+      maxTokenBudget: 100000,
+      autoInvalidate: true,
+      estimationMultiplier: 1.0,
+    })
+  }
   return _tokenCounter
 }
 
@@ -266,40 +265,8 @@ export function getAssistantMessageContentLength(
  * so every interleaved tool_result is included in the rough estimate.
  */
 export function tokenCountWithEstimation(messages: readonly Message[]): number {
-  let i = messages.length - 1
-  while (i >= 0) {
-    const message = messages[i]
-    const usage = message ? getTokenUsage(message) : undefined
-    if (message && usage) {
-      // Walk back past any earlier sibling records split from the same API
-      // response (same message.id) so interleaved tool_results between them
-      // are included in the estimation slice.
-      const responseId = getAssistantMessageId(message)
-      if (responseId) {
-        let j = i - 1
-        while (j >= 0) {
-          const prior = messages[j]
-          const priorId = prior ? getAssistantMessageId(prior) : undefined
-          if (priorId === responseId) {
-            // Earlier split of the same API response — anchor here instead.
-            i = j
-          } else if (priorId !== undefined) {
-            // Hit a different API response — stop walking.
-            break
-          }
-          // priorId === undefined: a user/tool_result/attachment message,
-          // possibly interleaved between splits — keep walking.
-          j--
-        }
-      }
-      return (
-        getTokenCountFromUsage(usage) +
-        roughTokenCountEstimationForMessages(messages.slice(i + 1))
-      )
-    }
-    i--
-  }
-  return roughTokenCountEstimationForMessages(messages)
+  // Use incremental counter for fast repeated calls
+  return getIncrementalTokenCounter().getCount(messages)
 }
 
 
